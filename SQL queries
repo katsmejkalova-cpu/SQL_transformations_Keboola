@@ -1,0 +1,156 @@
+--- parsing date and time
+create or replace table POZARYNEW AS 
+SELECT 
+  ECUD, 
+  "Typ", 
+  "Popis_typu", 
+  "Vznik",
+  CASE WHEN "Vznik" <> '' THEN to_date (substr ("Vznik", 1, 10), 'DD/MM/YYYY') ELSE NULL END AS "Vznik_datum",
+  CASE WHEN "Vznik" <> '' THEN  to_time (substr ("Vznik", 12, 5), 'HH:MI') ELSE NULL END AS "Vznik_cas",
+  "Ohlaseni", 
+  CASE WHEN "Ohlaseni" <> '' THEN to_date (substr ("Ohlaseni", 1, 10), 'DD/MM/YYYY') ELSE NULL END AS "Ohlaseni_datum", 
+  CASE WHEN "Ohlaseni" <> '' THEN  to_time (substr ("Ohlaseni", 12, 5), 'HH:MI') ELSE NULL END AS "Ohlaseni_cas",
+  "Likvidace", 
+  CASE WHEN "Likvidace" <> '' THEN to_date (substr ("Likvidace", 1, 10), 'DD/MM/YYYY') ELSE NULL END AS "Likvidace_datum",
+  CASE WHEN "Likvidace" <> '' THEN  to_time (substr ("Likvidace", 12, 5), 'HH:MI') ELSE NULL END AS "Likvidace_cas",
+  "Ukonceni", 
+  CASE WHEN "Ukonceni" <> '' THEN to_date (substr ("Ukonceni", 1, 10), 'DD/MM/YYYY') ELSE NULL END AS "Ukonceni_datum",
+  CASE WHEN "Ukonceni" <> '' THEN  to_time (substr ("Ukonceni", 12, 5), 'HH:MI') ELSE NULL END AS "Ukonceni_cas",
+  "Kraj", 
+  "Okres", 
+  ORP, 
+  "Obec", 
+  GIS_1, 
+  GIS_2, 
+  "Ucel_hl_objektu", 
+  "Ucel_hl_objektu_kod", 
+  "Prima_skoda", 
+  "Uchraneno", 
+  "Poc_JPO", 
+  "Plocha",
+  NULL::FLOAT AS LONGITUDE, 
+  NULL::FLOAT AS LATITUDE 
+FROM "PozaryCR";
+
+---renaming regions
+UPDATE POZARYNEW
+  SET "Kraj" = 'Jihočeský kraj'
+  WHERE "Kraj" = 'Jihočeský';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Jihomoravský kraj'
+  WHERE "Kraj" = 'Jihomoravský';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Moravskoslezský kraj'
+  WHERE "Kraj" = 'Moravskoslezský';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Ústecký kraj'
+  WHERE "Kraj" = 'Ústecký';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Olomoucký kraj'
+  WHERE "Kraj" = 'Olomoucký';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Středočeský kraj'
+  WHERE "Kraj" = 'Středočeský';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'kraj Vysočina'
+  WHERE "Kraj" = 'Vysočina';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Královéhradecký kraj'
+  WHERE "Kraj" = 'Královéhradecký';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Pardubický kraj'
+  WHERE "Kraj" = 'Pardubický';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Plzeňský kraj'
+  WHERE "Kraj" = 'Plzeňský';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Zlínský kraj'
+  WHERE "Kraj" = 'Zlínský';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Karlovarský kraj'
+  WHERE "Kraj" = 'Karlovarský';
+
+UPDATE POZARYNEW
+  SET "Kraj" = 'Liberecký kraj'
+  WHERE "Kraj" = 'Liberecký';
+
+-- transforming GIS to latitude and longitude format
+UPDATE POZARYNEW
+    SET LATITUDE = GIS_TO_LAT(GIS_1, GIS_2),
+    LONGITUDE = GIS_TO_LON(GIS_1, GIS_2)
+WHERE GIS_1!='' AND GIS_2!=''
+
+---inner join
+CREATE TABLE POZARY_SPOJENE AS
+SELECT
+    A.*,                   
+    B."Popis" AS Popis_Priciny,  
+    B."Kod" AS Kod_Priciny    
+FROM
+    POZARYNEW AS A
+INNER JOIN
+    "Pricina_pozaru" AS B
+ON
+    A.ECUD = B.ECUD;
+
+--- meteostations
+CREATE OR REPLACE TABLE POZARYNEW_A_METEOSTANICE AS
+WITH poz_clean AS (
+    SELECT
+        *,
+        TRY_TO_DOUBLE("LATITUDE")  AS lat,
+        TRY_TO_DOUBLE("LONGITUDE") AS lon,
+        TO_TIMESTAMP("Vznik", 'DD.MM.YYYY HH24:MI') AS vznik_ts
+    FROM "POZARYFINAL"
+),
+met_clean AS (
+    SELECT
+        *,
+        TRY_TO_DOUBLE("GEOGR2") AS geogr2_num,
+        TRY_TO_DOUBLE("GEOGR1") AS geogr1_num,
+        TO_TIMESTAMP_TZ(BEGIN_DATE, 'YYYY-MM-DD"T"HH24:MI"Z"') AS begin_ts,
+        TO_TIMESTAMP_TZ(END_DATE,   'YYYY-MM-DD"T"HH24:MI"Z"') AS end_ts
+    FROM "MetaData_SLOUPEC_FLAG"
+    -- pozary mame 2015-01-01 - neni potreba mit stanice pred fungovali do roku 2015
+    WHERE TO_TIMESTAMP_TZ(END_DATE, 'YYYY-MM-DD"T"HH24:MI"Z"') >= '2015-01-01'
+)
+SELECT
+    poz.*,
+    met.*,
+    HAVERSINE(
+        poz.lat,
+        poz.lon,
+        met.geogr2_num,
+        met.geogr1_num
+    ) AS VZDALENOST_KM
+FROM poz_clean AS poz
+CROSS JOIN met_clean AS met
+WHERE poz.lat IS NOT NULL
+  AND poz.lon IS NOT NULL
+  AND met.geogr1_num IS NOT NULL
+  AND met.geogr2_num IS NOT NULL
+  -- overit, zda dava smysl a datum je spravne u vznik u pozaru, begin a end u meteostanic
+  AND poz.vznik_ts BETWEEN met.begin_ts AND met.end_ts 
+  AND met.TEPLOTA_FLG = 1
+
+;
+
+--- join population in regions CZ
+CREATE OR REPLACE TABLE "Final_obyvatelstvo" 
+AS SELECT
+         A.*
+        ,B."lidi"
+FROM pozar_nejblizsi_stanice AS A
+LEFT JOIN "Tabulka_obyvatelstvo_kraje" AS B
+ON LOWER(A."Kraj") = LOWER(B."nazev_kraje") AND YEAR(A."Vznik_datum") = B."rok";
